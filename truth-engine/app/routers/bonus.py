@@ -4,21 +4,18 @@ Bonus router — AI text detection and media/deepfake detection endpoints.
 
 import json
 import base64
-import google.generativeai as genai
+from openai import AsyncOpenAI
 from fastapi import APIRouter, UploadFile, File, Form
 from pydantic import BaseModel
 from typing import Optional
 
-from app.config import GEMINI_API_KEY, GEMINI_MODEL
+from app.config import OPENAI_API_KEY_BONUS, OPENAI_MODEL
 from app.utils.prompts import (
     AI_DETECTION_SYSTEM_PROMPT,
     AI_DETECTION_USER_PROMPT,
     MEDIA_DETECTION_SYSTEM_PROMPT,
     MEDIA_DETECTION_USER_PROMPT,
 )
-
-# Configure Gemini
-genai.configure(api_key=GEMINI_API_KEY)
 
 router = APIRouter()
 
@@ -40,23 +37,21 @@ async def detect_ai_text(request: AIDetectionRequest):
         JSON with AI detection analysis, confidence, and indicators.
     """
     try:
-        model = genai.GenerativeModel(
-            model_name=GEMINI_MODEL,
-            system_instruction=AI_DETECTION_SYSTEM_PROMPT,
-            generation_config=genai.GenerationConfig(
-                temperature=0.1,
-                max_output_tokens=4096,
-            ),
+        client = AsyncOpenAI(api_key=OPENAI_API_KEY_BONUS, base_url="https://api.groq.com/openai/v1")
+        prompt = AI_DETECTION_USER_PROMPT.format(input_text=request.text)
+        
+        response = await client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=[
+                {"role": "system", "content": AI_DETECTION_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.1,
+            max_tokens=4096,
+            response_format={"type": "json_object"}
         )
         
-        prompt = AI_DETECTION_USER_PROMPT.format(input_text=request.text)
-        response = model.generate_content(prompt)
-        
-        response_text = response.text.strip()
-        if response_text.startswith("```"):
-            lines = response_text.split("\n")
-            response_text = "\n".join(lines[1:-1])
-        
+        response_text = response.choices[0].message.content.strip()
         result = json.loads(response_text)
         return {"success": True, "result": result}
     
@@ -97,36 +92,38 @@ async def detect_media_manipulation(
         # Encode as base64 for Gemini Vision
         b64_data = base64.b64encode(contents).decode("utf-8")
         
-        model = genai.GenerativeModel(
-            model_name=GEMINI_MODEL,
-            system_instruction=MEDIA_DETECTION_SYSTEM_PROMPT,
-            generation_config=genai.GenerationConfig(
-                temperature=0.1,
-                max_output_tokens=4096,
-            ),
-        )
+        client = AsyncOpenAI(api_key=OPENAI_API_KEY_BONUS, base_url="https://api.groq.com/openai/v1")
         
-        # Build multimodal content
-        prompt_parts = [
-            MEDIA_DETECTION_USER_PROMPT,
+        # Build multimodal content for OpenAI
+        prompt_text = MEDIA_DETECTION_USER_PROMPT
+        if description:
+            prompt_text = f"Context: {description}\n\n" + prompt_text
+            
+        messages = [
+            {"role": "system", "content": MEDIA_DETECTION_SYSTEM_PROMPT},
             {
-                "inline_data": {
-                    "mime_type": content_type,
-                    "data": b64_data,
-                }
-            },
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_text},
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:{content_type};base64,{b64_data}"
+                        }
+                    }
+                ]
+            }
         ]
         
-        if description:
-            prompt_parts.insert(0, f"Context: {description}\n\n")
+        response = await client.chat.completions.create(
+            model="llama-3.2-90b-vision-preview",
+            messages=messages,
+            temperature=0.1,
+            max_tokens=4096,
+            response_format={"type": "json_object"}
+        )
         
-        response = model.generate_content(prompt_parts)
-        
-        response_text = response.text.strip()
-        if response_text.startswith("```"):
-            lines = response_text.split("\n")
-            response_text = "\n".join(lines[1:-1])
-        
+        response_text = response.choices[0].message.content.strip()
         result = json.loads(response_text)
         return {"success": True, "filename": file.filename, "result": result}
     

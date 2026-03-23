@@ -40,12 +40,14 @@ const PIPELINE_STEPS = [
   { key: "report", label: "Final Report", icon: CheckCircle2 },
 ];
 
+import { VerifyTask } from "@/components/Hero";
+
 interface VerifyResultsProps {
-  query: string;
+  task: VerifyTask;
   onBack: () => void;
 }
 
-export default function VerifyResults({ query, onBack }: VerifyResultsProps) {
+export default function VerifyResults({ task, onBack }: VerifyResultsProps) {
   const [currentStep, setCurrentStep] = useState("");
   const [stepStatus, setStepStatus] = useState<Record<string, string>>({});
   const [stepDetails, setStepDetails] = useState<Record<string, any>>({});
@@ -63,19 +65,40 @@ export default function VerifyResults({ query, onBack }: VerifyResultsProps) {
 
     async function startVerification() {
       try {
-        // Determine if input is URL or text
-        const isUrl = /^https?:\/\//i.test(query.trim());
-        const body = isUrl ? { url: query.trim() } : { text: query.trim() };
+        let response;
 
-        const response = await fetch(`${API_URL}/verify`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          signal: abortController.signal,
-        });
+        if (task.type === 'file') {
+          const formData = new FormData();
+          formData.append("file", task.data);
+          if (task.extraText) {
+            formData.append("extra_text", task.extraText);
+          }
+          
+          response = await fetch(`${API_URL}/verify/file`, {
+            method: "POST",
+            body: formData,
+            signal: abortController.signal,
+          });
+        } else {
+          const queryText = task.data;
+          const isUrl = /^https?:\/\//i.test(queryText.trim());
+          const body = isUrl ? { url: queryText.trim() } : { text: queryText.trim() };
+
+          response = await fetch(`${API_URL}/verify`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            signal: abortController.signal,
+          });
+        }
 
         if (!response.ok) {
-          throw new Error(`Server error: ${response.status}`);
+          try {
+            const errData = await response.json();
+            throw new Error(errData.detail || `Server error: ${response.status}`);
+          } catch {
+            throw new Error(`Server error: ${response.status}`);
+          }
         }
 
         const reader = response.body?.getReader();
@@ -83,57 +106,79 @@ export default function VerifyResults({ query, onBack }: VerifyResultsProps) {
 
         const decoder = new TextDecoder();
         let buffer = "";
+        // Persist across chunks so multi-chunk events are handled correctly
+        let pendingEventType = "";
+        let pendingData = "";
+
+        const dispatchEvent = (eventType: string, rawData: string) => {
+          try {
+            const data = JSON.parse(rawData);
+            if (eventType === "pipeline_step") {
+              const step = data.step;
+              const status = data.status;
+              setCurrentStep(step);
+              setStepStatus((prev) => ({ ...prev, [step]: status }));
+              if (data.detail) {
+                setStepDetails((prev) => ({ ...prev, [step]: data.detail }));
+                if (step === "preprocess" && status === "completed" && data.detail.url_metadata) {
+                  setUrlMetadata(data.detail.url_metadata);
+                }
+                if (step === "extract" && status === "completed" && data.detail.claims) {
+                  setExtractedClaims(data.detail.claims);
+                }
+              }
+            } else if (eventType === "complete") {
+              setReport(data);
+              setLoading(false);
+            } else if (eventType === "error") {
+              setError(data.message || "An error occurred");
+              setLoading(false);
+            }
+          } catch {
+            // Skip non-JSON data lines
+          }
+        };
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
+          
+          if (value) {
+            buffer += decoder.decode(value, { stream: true });
+          }
+          
           const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-
-          let currentEventType = "";
-          let currentData = "";
+          // Keep the last (potentially incomplete) line in the buffer, unless done
+          if (!done) {
+            buffer = lines.pop() || "";
+          } else {
+            buffer = "";
+          }
 
           for (const line of lines) {
             if (line.startsWith("event: ")) {
-              currentEventType = line.slice(7).trim();
+              pendingEventType = line.slice(7).trim();
             } else if (line.startsWith("data: ")) {
-              currentData = line.slice(6).trim();
-
-              try {
-                const data = JSON.parse(currentData);
-
-                if (currentEventType === "pipeline_step") {
-                  const step = data.step;
-                  const status = data.status;
-                  setCurrentStep(step);
-                  setStepStatus((prev) => ({ ...prev, [step]: status }));
-                  if (data.detail) {
-                    setStepDetails((prev) => ({ ...prev, [step]: data.detail }));
-                    // Capture URL metadata from the preprocess completed event
-                    if (step === "preprocess" && status === "completed" && data.detail.url_metadata) {
-                      setUrlMetadata(data.detail.url_metadata);
-                    }
-                    // Capture extracted claims from the extract completed event
-                    if (step === "extract" && status === "completed" && data.detail.claims) {
-                      setExtractedClaims(data.detail.claims);
-                    }
-                  }
-                } else if (currentEventType === "complete") {
-                  setReport(data);
-                  setLoading(false);
-                } else if (currentEventType === "error") {
-                  setError(data.message || "An error occurred");
-                  setLoading(false);
-                }
-              } catch {
-                // Skip non-JSON data lines
+              pendingData = line.slice(6).trim();
+            } else if (line.trim() === "") {
+              // Empty line = SSE event terminator, dispatch now
+              if (pendingEventType && pendingData) {
+                dispatchEvent(pendingEventType, pendingData);
               }
-
-              currentEventType = "";
-              currentData = "";
+              pendingEventType = "";
+              pendingData = "";
             }
+          }
+          
+          if (done) {
+            // Flush any pending event that wasn't terminated with an empty line
+            if (pendingEventType && pendingData) {
+              dispatchEvent(pendingEventType, pendingData);
+            }
+            // Also try dispatching if we only have data (no event type = treat as complete)
+            if (!pendingEventType && pendingData) {
+              dispatchEvent("complete", pendingData);
+            }
+            break;
           }
         }
 
@@ -151,7 +196,7 @@ export default function VerifyResults({ query, onBack }: VerifyResultsProps) {
     return () => {
       abortController.abort();
     };
-  }, [query]);
+  }, [task]);
 
   /* ─── Credibility gauge ─── */
   const credibility = report?.overall_assessment?.overall_credibility ?? 0;
@@ -172,7 +217,9 @@ export default function VerifyResults({ query, onBack }: VerifyResultsProps) {
               Verification Results
             </h1>
             <p className="text-xs text-slate-500 truncate" style={{ fontFamily: "var(--font-body)" }}>
-              {query.slice(0, 120)}{query.length > 120 ? "..." : ""}
+              {task.type === 'file' 
+                ? `Document: ${task.data.name}` 
+                : task.data.slice(0, 120) + (task.data.length > 120 ? "..." : "")}
             </p>
           </div>
           {loading && (
@@ -274,16 +321,18 @@ export default function VerifyResults({ query, onBack }: VerifyResultsProps) {
                     {urlMetadata.description}
                   </p>
                 )}
-                <a
-                  href={query.trim()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-4 flex items-center gap-1.5 text-xs text-slate-500 hover:text-blue-400 transition-colors w-max"
-                  style={{ fontFamily: "var(--font-body)" }}
-                >
-                  <ExternalLink size={12} />
-                  <span>View Original Article</span>
-                </a>
+                {task.type === 'text' && /^https?:\/\//i.test(task.data) && (
+                  <a
+                    href={task.data.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-4 flex items-center gap-1.5 text-xs text-slate-500 hover:text-blue-400 transition-colors w-max"
+                    style={{ fontFamily: "var(--font-body)" }}
+                  >
+                    <ExternalLink size={12} />
+                    <span>View Original Article</span>
+                  </a>
+                )}
               </div>
             </motion.div>
           )}

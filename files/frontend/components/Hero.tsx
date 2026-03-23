@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import { motion, useScroll, useTransform } from "framer-motion";
-import { Search, ArrowRight, ShieldCheck, Zap, Globe, Settings, LogOut, Moon, Sun } from "lucide-react";
+import { Search, ArrowRight, ShieldCheck, Zap, Globe, Settings, LogOut, Moon, Sun, Paperclip, X } from "lucide-react";
 
 const BADGES = [
   { icon: ShieldCheck, label: "98.4% Accuracy" },
@@ -10,8 +10,14 @@ const BADGES = [
   { icon: Globe, label: "50+ Sources" },
 ];
 
+export interface VerifyTask {
+  type: 'text' | 'file';
+  data: any;
+  extraText?: string;
+}
+
 interface HeroProps {
-  onVerify?: (query: string) => void;
+  onVerify?: (task: VerifyTask) => void;
 }
 
 export default function Hero({ onVerify }: HeroProps) {
@@ -19,7 +25,9 @@ export default function Hero({ onVerify }: HeroProps) {
   const [focused, setFocused] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const { scrollYProgress } = useScroll({
     target: containerRef,
@@ -38,8 +46,10 @@ export default function Hero({ onVerify }: HeroProps) {
   }, [theme]);
 
   const handleVerify = () => {
-    if (query.trim() && onVerify) {
-      onVerify(query.trim());
+    if (selectedFile && onVerify) {
+      onVerify({ type: 'file', data: selectedFile, extraText: query.trim() || undefined });
+    } else if (query.trim() && onVerify) {
+      onVerify({ type: 'text', data: query.trim() });
     }
   };
 
@@ -243,7 +253,7 @@ export default function Hero({ onVerify }: HeroProps) {
           className="w-full max-w-4xl mb-10"
         >
           <div
-            className="relative rounded-2xl transition-all duration-300"
+            className="relative flex flex-col rounded-2xl transition-all duration-300"
             style={{
               background: "rgba(13,19,32,0.8)",
               border: focused
@@ -256,7 +266,7 @@ export default function Hero({ onVerify }: HeroProps) {
             }}
           >
             {/* Search icon */}
-            <div className="absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none">
+            <div className="absolute left-5 top-5 pointer-events-none">
               <Search
                 size={20}
                 style={{ color: focused ? "#60A5FA" : "#475569" }}
@@ -264,29 +274,64 @@ export default function Hero({ onVerify }: HeroProps) {
               />
             </div>
 
-            {/* Textarea */}
-            <textarea
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handleVerify();
+            {/* Hidden File Input */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              className="hidden"
+              accept=".pdf,.pptx,.ppt,.png,.jpg,.jpeg,.webp"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  setSelectedFile(file);
+                  setQuery("");
                 }
               }}
-              placeholder="Paste an article, text, or URL to verify facts..."
-              rows={3}
-              className="w-full bg-transparent pl-14 pr-6 pt-5 pb-14 text-slate-200 placeholder-slate-500 resize-none outline-none text-base leading-relaxed"
-              style={{ fontFamily: "var(--font-body)" }}
             />
 
+             {/* Selected File Badge */}
+            <div className="absolute top-4 right-4 z-10">
+              {selectedFile && (
+                <div className="flex items-center gap-2 bg-blue-500/20 border border-blue-500/30 text-blue-200 px-3 py-1.5 rounded-full text-xs" style={{ backdropFilter: "blur(10px)", fontFamily: "var(--font-body)" }}>
+                  <span className="truncate max-w-[150px]">{selectedFile.name}</span>
+                  <button onClick={() => setSelectedFile(null)} className="hover:text-red-400 transition-colors">
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Textarea wrapper */}
+            <div className="relative">
+              <textarea
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onFocus={() => setFocused(true)}
+                onBlur={() => setFocused(false)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleVerify();
+                  }
+                }}
+                placeholder={selectedFile ? "Add optional context or notes about the file..." : "Paste an article, text, or URL to verify facts..."}
+                rows={4}
+                className="w-full bg-transparent pl-14 pr-6 pt-5 pb-4 text-slate-200 placeholder-slate-500 resize-none outline-none text-base leading-relaxed overflow-y-auto"
+                style={{ fontFamily: "var(--font-body)" }}
+              />
+            </div>
+
             {/* Bottom bar */}
-            <div className="absolute bottom-0 left-0 right-0 flex items-center justify-between px-5 pb-4">
-              <span className="text-xs text-slate-600">
-                {query.length > 0 ? `${query.length} characters` : "Press Enter to verify"}
-              </span>
+            <div className="flex flex-row items-center justify-between px-5 pb-4 pt-2">
+              <button 
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center gap-2 text-xs text-slate-400 hover:text-white transition-colors p-2 rounded-lg hover:bg-white/5"
+                title="Attach Document or Image"
+              >
+                <Paperclip size={16} />
+                <span>Attach File (PDF, PPTX, Image)</span>
+              </button>
+              
               <motion.button
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.97 }}

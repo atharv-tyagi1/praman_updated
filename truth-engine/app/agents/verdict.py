@@ -7,12 +7,9 @@ True, False, Partially True, or Unverifiable — with confidence and citations.
 import json
 import asyncio
 import logging
-import google.generativeai as genai
-from app.config import GEMINI_API_KEY, GEMINI_MODEL
+from openai import AsyncOpenAI
+from app.config import OPENAI_API_KEY_VERDICT, OPENAI_MODEL
 from app.utils.prompts import VERDICT_SYSTEM_PROMPT, VERDICT_USER_PROMPT
-
-# Configure Gemini
-genai.configure(api_key=GEMINI_API_KEY)
 
 
 async def generate_verdicts(claims: list[dict], research_results: list[dict]) -> dict:
@@ -29,27 +26,33 @@ async def generate_verdicts(claims: list[dict], research_results: list[dict]) ->
                 logging.info(f"Verdict retry {attempt}/3 after {delay}s delay...")
                 await asyncio.sleep(delay)
             
-            model = genai.GenerativeModel(
-                model_name=GEMINI_MODEL,
-                system_instruction=VERDICT_SYSTEM_PROMPT,
-                generation_config=genai.GenerationConfig(
-                    temperature=0.1,
-                    top_p=0.8,
-                    max_output_tokens=8192,
-                    response_mime_type="application/json",
-                ),
-            )
-            
+            client = AsyncOpenAI(api_key=OPENAI_API_KEY_VERDICT, base_url="https://api.groq.com/openai/v1")
             claims_json = json.dumps(claims, indent=2, default=str)
             evidence_json = json.dumps(research_results, indent=2, default=str)
+            
+            # Truncate evidence_json to avoid Groq TPM limits (12,000 TPM limit)
+            # ~20,000 chars total for the prompt is safe
+            max_evidence_chars = 18000
+            if len(evidence_json) > max_evidence_chars:
+                evidence_json = evidence_json[:max_evidence_chars] + "... [truncated]"
             
             prompt = VERDICT_USER_PROMPT.format(
                 claims_json=claims_json,
                 evidence_json=evidence_json,
             )
             
-            response = model.generate_content(prompt)
-            response_text = response.text.strip()
+            response = await client.chat.completions.create(
+                model=OPENAI_MODEL,
+                messages=[
+                    {"role": "system", "content": VERDICT_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.1,
+                top_p=0.8,
+                max_tokens=8192,
+                response_format={"type": "json_object"}
+            )
+            response_text = response.choices[0].message.content.strip()
             
             import re
             json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response_text, re.DOTALL)

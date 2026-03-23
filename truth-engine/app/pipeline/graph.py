@@ -229,6 +229,8 @@ async def report_node(state: PipelineState, session_id: str) -> PipelineState:
     }
     
     await _emit_event(session_id, format_complete_event(final_report))
+    # Emit a SSE comment to flush any remaining buffer before stream ends
+    await _emit_event(session_id, ": keepalive\n\n")
     
     return {
         **state,

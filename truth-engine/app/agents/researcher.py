@@ -7,17 +7,14 @@ and applies a self-reflection retry loop if results are insufficient.
 import json
 import asyncio
 import logging
-import google.generativeai as genai
-from app.config import GEMINI_API_KEY, GEMINI_MODEL
+from openai import AsyncOpenAI
+from app.config import OPENAI_API_KEY_RESEARCHER, TAVILY_API_KEY_RESEARCHER, OPENAI_MODEL
 from app.utils.prompts import (
     RESEARCHER_SYSTEM_PROMPT,
     RESEARCHER_USER_PROMPT,
     RESEARCHER_REFLECTION_PROMPT,
 )
 from app.tools.tavily_search import search_multiple_queries
-
-# Configure Gemini
-genai.configure(api_key=GEMINI_API_KEY)
 
 MAX_RETRY_ROUNDS = 2  # Maximum self-reflection retry rounds
 RETRY_DELAY = 15  # seconds (free tier needs longer cooldowns)
@@ -63,7 +60,7 @@ async def research_claims(claims: list[dict]) -> list[dict]:
                 continue
             
             queries = claim_queries_info.get("queries", [])
-            all_evidence = search_multiple_queries(queries, max_results_per_query=3)
+            all_evidence = search_multiple_queries(queries, max_results_per_query=3, api_key=TAVILY_API_KEY_RESEARCHER)
             
             # Smart self-reflection: only call Gemini if evidence is sparse
             reflection = {"sufficient": True, "confidence": 0.5, "additional_queries": []}
@@ -84,7 +81,7 @@ async def research_claims(claims: list[dict]) -> list[dict]:
                     # Get additional queries from reflection
                     additional_queries = reflection.get("additional_queries", [])
                     if additional_queries:
-                        new_evidence = search_multiple_queries(additional_queries, max_results_per_query=3)
+                        new_evidence = search_multiple_queries(additional_queries, max_results_per_query=3, api_key=TAVILY_API_KEY_RESEARCHER)
                         # Deduplicate
                         existing_urls = {e.get("url") for e in all_evidence}
                         for e in new_evidence:
@@ -127,22 +124,23 @@ async def _generate_search_queries(claims: list[dict]) -> list[dict]:
                 await asyncio.sleep(RETRY_DELAY * attempt)
                 logging.info(f"Researcher query gen retry {attempt}/3...")
             
-            model = genai.GenerativeModel(
-                model_name=GEMINI_MODEL,
-                system_instruction=RESEARCHER_SYSTEM_PROMPT,
-                generation_config=genai.GenerationConfig(
-                    temperature=0.3,
-                    top_p=0.8,
-                    max_output_tokens=4096,
-                    response_mime_type="application/json",
-                ),
-            )
-            
+            client = AsyncOpenAI(api_key=OPENAI_API_KEY_RESEARCHER, base_url="https://api.groq.com/openai/v1")
             claims_json = json.dumps(claims, indent=2, default=str)
             prompt = RESEARCHER_USER_PROMPT.format(claims_json=claims_json)
-            response = model.generate_content(prompt)
             
-            response_text = response.text.strip()
+            response = await client.chat.completions.create(
+                model=OPENAI_MODEL,
+                messages=[
+                    {"role": "system", "content": RESEARCHER_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.3,
+                top_p=0.8,
+                max_tokens=4096,
+                response_format={"type": "json_object"}
+            )
+            
+            response_text = response.choices[0].message.content.strip()
             import re
             json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response_text, re.DOTALL)
             if json_match:
@@ -185,15 +183,7 @@ async def _reflect_on_evidence(claim_text: str, evidence: list[dict]) -> dict:
             if attempt > 0:
                 await asyncio.sleep(RETRY_DELAY * attempt)
             
-            model = genai.GenerativeModel(
-                model_name=GEMINI_MODEL,
-                generation_config=genai.GenerationConfig(
-                    temperature=0.2,
-                    max_output_tokens=1024,
-                    response_mime_type="application/json",
-                ),
-            )
-            
+            client = AsyncOpenAI(api_key=OPENAI_API_KEY_RESEARCHER, base_url="https://api.groq.com/openai/v1")
             evidence_summary = "\n".join([
                 f"- [{e.get('title', 'Unknown')}]({e.get('url', '')}): {e.get('content', '')[:300]}"
                 for e in evidence[:10]
@@ -207,8 +197,17 @@ async def _reflect_on_evidence(claim_text: str, evidence: list[dict]) -> dict:
                 evidence_summary=evidence_summary,
             )
             
-            response = model.generate_content(prompt)
-            response_text = response.text.strip()
+            response = await client.chat.completions.create(
+                model=OPENAI_MODEL,
+                messages=[
+                    {"role": "system", "content": "You are a research reflection AI."},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.2,
+                max_tokens=1024,
+                response_format={"type": "json_object"}
+            )
+            response_text = response.choices[0].message.content.strip()
             import re
             json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response_text, re.DOTALL)
             if json_match:

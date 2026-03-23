@@ -61,13 +61,16 @@ async def health_check():
 @app.get("/health", tags=["Health"])
 async def detailed_health():
     """Detailed health check with dependency status."""
-    from app.config import GEMINI_API_KEY, TAVILY_API_KEY
+    from app.config import OPENAI_API_KEY_EXTRACTOR, OPENAI_API_KEY_RESEARCHER, OPENAI_API_KEY_VERDICT, TAVILY_API_KEY_EXTRACTOR, TAVILY_API_KEY_RESEARCHER
     
     return {
         "status": "healthy",
         "service": "Truth-Engine API",
         "dependencies": {
-            "gemini_configured": bool(GEMINI_API_KEY and GEMINI_API_KEY != "your_gemini_api_key_here"),
-            "tavily_configured": bool(TAVILY_API_KEY and TAVILY_API_KEY != "your_tavily_api_key_here"),
+            "openai_extractor_configured": bool(OPENAI_API_KEY_EXTRACTOR),
+            "openai_researcher_configured": bool(OPENAI_API_KEY_RESEARCHER),
+            "openai_verdict_configured": bool(OPENAI_API_KEY_VERDICT),
+            "tavily_extractor_configured": bool(TAVILY_API_KEY_EXTRACTOR),
+            "tavily_researcher_configured": bool(TAVILY_API_KEY_RESEARCHER),
         }
     }

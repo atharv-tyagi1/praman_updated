@@ -9,21 +9,23 @@ import Powers from "@/components/Powers";
 import Footer from "@/components/Footer";
 import VerifyResults from "@/components/VerifyResults";
 
-export default function Home() {
-  const [verifyQuery, setVerifyQuery] = useState<string | null>(null);
+import { VerifyTask } from "@/components/Hero";
 
-  if (verifyQuery) {
+export default function Home() {
+  const [verifyTask, setVerifyTask] = useState<VerifyTask | null>(null);
+
+  if (verifyTask) {
     return (
       <VerifyResults
-        query={verifyQuery}
-        onBack={() => setVerifyQuery(null)}
+        task={verifyTask}
+        onBack={() => setVerifyTask(null)}
       />
     );
   }
 
   return (
     <main className="bg-[#080C14] min-h-screen overflow-x-hidden">
-      <Hero onVerify={(q) => setVerifyQuery(q)} />
+      <Hero onVerify={(task) => setVerifyTask(task)} />
       <About />
       <Flow />
       <Features />

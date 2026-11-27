@@ -4,12 +4,12 @@ Bonus router — AI text detection and media/deepfake detection endpoints.
 
 import json
 import base64
-from openai import AsyncOpenAI
+import groq
 from fastapi import APIRouter, UploadFile, File, Form
 from pydantic import BaseModel
 from typing import Optional
 
-from app.config import OPENAI_API_KEY_BONUS, OPENAI_MODEL
+from app.config import GROQ_MODEL, groq_client, GROQ_VISION_MODEL
 from app.utils.prompts import (
     AI_DETECTION_SYSTEM_PROMPT,
     AI_DETECTION_USER_PROMPT,
@@ -37,11 +37,10 @@ async def detect_ai_text(request: AIDetectionRequest):
         JSON with AI detection analysis, confidence, and indicators.
     """
     try:
-        client = AsyncOpenAI(api_key=OPENAI_API_KEY_BONUS, base_url="https://api.groq.com/openai/v1")
         prompt = AI_DETECTION_USER_PROMPT.format(input_text=request.text)
         
-        response = await client.chat.completions.create(
-            model=OPENAI_MODEL,
+        completion = groq_client.chat.completions.create(
+            model=GROQ_MODEL,
             messages=[
                 {"role": "system", "content": AI_DETECTION_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt}
@@ -51,7 +50,7 @@ async def detect_ai_text(request: AIDetectionRequest):
             response_format={"type": "json_object"}
         )
         
-        response_text = response.choices[0].message.content.strip()
+        response_text = completion.choices[0].message.content.strip()
         result = json.loads(response_text)
         return {"success": True, "result": result}
     
@@ -85,45 +84,47 @@ async def detect_media_manipulation(
     try:
         # Read the uploaded file
         contents = await file.read()
+        b64_data = base64.b64encode(contents).decode("utf-8")
         
         # Determine MIME type
         content_type = file.content_type or "image/jpeg"
         
-        # Encode as base64 for Gemini Vision
-        b64_data = base64.b64encode(contents).decode("utf-8")
-        
-        client = AsyncOpenAI(api_key=OPENAI_API_KEY_BONUS, base_url="https://api.groq.com/openai/v1")
-        
-        # Build multimodal content for OpenAI
-        prompt_text = MEDIA_DETECTION_USER_PROMPT
-        if description:
-            prompt_text = f"Context: {description}\n\n" + prompt_text
-            
-        messages = [
-            {"role": "system", "content": MEDIA_DETECTION_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt_text},
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:{content_type};base64,{b64_data}"
-                        }
-                    }
-                ]
-            }
+        # Groq Vision structure
+        content_items = [
+            {"type": "text", "text": MEDIA_DETECTION_SYSTEM_PROMPT + "\n\n" + MEDIA_DETECTION_USER_PROMPT}
         ]
         
-        response = await client.chat.completions.create(
-            model="llama-3.2-90b-vision-preview",
-            messages=messages,
+        if description:
+            content_items.insert(0, {"type": "text", "text": f"Context: {description}\n\n"})
+            
+        content_items.append({
+            "type": "image_url",
+            "image_url": {
+                "url": f"data:{content_type};base64,{b64_data}",
+            }
+        })
+        
+        completion = groq_client.chat.completions.create(
+            model=GROQ_VISION_MODEL,
+            messages=[
+                {"role": "user", "content": content_items}
+            ],
             temperature=0.1,
             max_tokens=4096,
-            response_format={"type": "json_object"}
         )
         
-        response_text = response.choices[0].message.content.strip()
+        response_text = completion.choices[0].message.content.strip()
+        
+        import re
+        json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response_text, re.DOTALL)
+        if json_match:
+            response_text = json_match.group(1).strip()
+        else:
+            start = response_text.find('{')
+            end = response_text.rfind('}')
+            if start != -1 and end != -1:
+                response_text = response_text[start:end+1]
+        
         result = json.loads(response_text)
         return {"success": True, "filename": file.filename, "result": result}
     

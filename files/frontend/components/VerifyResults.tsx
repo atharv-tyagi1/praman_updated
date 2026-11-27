@@ -1,633 +1,155 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import {
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
-  HelpCircle,
-  ArrowLeft,
-  Loader2,
-  ExternalLink,
-  Shield,
-  Search,
-  FileText,
-  ChevronDown,
-  ChevronUp,
-} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, ArrowLeft, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, Download, ExternalLink, FileSearch, FileText, Globe2, HelpCircle, Loader2, RotateCcw, Search, ShieldCheck, XCircle } from "lucide-react";
+import { VerifyPayload } from "./Hero";
+import ChatWidget from "./ChatWidget";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-/* ─── Verdict color map ─── */
-const VERDICT_STYLES: Record<string, { color: string; bg: string; border: string; icon: any }> = {
-  True: { color: "#4ADE80", bg: "rgba(74,222,128,0.1)", border: "rgba(74,222,128,0.2)", icon: CheckCircle2 },
-  False: { color: "#F87171", bg: "rgba(248,113,113,0.1)", border: "rgba(248,113,113,0.2)", icon: XCircle },
-  "Partially True": { color: "#FBBF24", bg: "rgba(251,191,36,0.1)", border: "rgba(251,191,36,0.2)", icon: AlertTriangle },
-  Unverifiable: { color: "#94A3B8", bg: "rgba(148,163,184,0.1)", border: "rgba(148,163,184,0.2)", icon: HelpCircle },
-};
-
-function getVerdictStyle(verdict: string) {
-  return VERDICT_STYLES[verdict] || VERDICT_STYLES["Unverifiable"];
+export interface EvidenceSource { title?: string; url: string; relevance?: string; }
+export interface ClaimVerdict { claim_text: string; verdict: string; confidence?: number; explanation?: string; key_evidence?: string; sources?: EvidenceSource[]; }
+export interface VerificationReport {
+  verdicts: ClaimVerdict[];
+  claims?: { claim_text: string }[];
+  overall_assessment?: { summary?: string; overall_credibility?: number; true_count?: number; false_count?: number; partial_count?: number; unverifiable_count?: number };
+  report_files?: { session_id?: string; pdf_url?: string | null; ppt_url?: string | null };
+  errors?: string[];
+  url_metadata?: { title?: string; site_name?: string; description?: string };
 }
-
-/* ─── Step progress bar ─── */
-const PIPELINE_STEPS = [
-  { key: "preprocess", label: "Pre-processing", icon: FileText },
-  { key: "extract", label: "Extracting Claims", icon: Search },
-  { key: "research", label: "Researching", icon: Search },
-  { key: "verdict", label: "Generating Verdicts", icon: Shield },
-  { key: "report", label: "Final Report", icon: CheckCircle2 },
+const STEPS = [
+  { key: "content_extraction", title: "Read the source", note: "Extract readable content from your source.", icon: FileText },
+  { key: "claim_extraction", title: "Identify factual claims", note: "Separate checkable statements from opinions.", icon: FileSearch },
+  { key: "query_generation", title: "Prepare the research", note: "Build targeted searches for each claim.", icon: Search },
+  { key: "live_search", title: "Search the web", note: "Look for relevant, independent sources.", icon: Globe2 },
+  { key: "evidence_structuring", title: "Review the evidence", note: "Organize supporting and opposing findings.", icon: BookOpen },
+  { key: "verification", title: "Assess each claim", note: "Compare claims with the collected evidence.", icon: ShieldCheck },
+  { key: "report_generation", title: "Build your report", note: "Bring findings and export files together.", icon: FileText },
 ];
+const VERDICTS = [
+  { key: "True", label: "Supported", color: "#26764d", bg: "#eaf5ed", icon: CheckCircle2 },
+  { key: "False", label: "Contradicted", color: "#b2544e", bg: "#fbefed", icon: XCircle },
+  { key: "Partially True", label: "Partially true", color: "#a57829", bg: "#fbf4e5", icon: AlertCircle },
+  { key: "Unverifiable", label: "Unverified", color: "#78827e", bg: "#eff2f0", icon: HelpCircle },
+];
+const verdictStyle = (key: string) => VERDICTS.find(v => v.key === key) || VERDICTS[3];
+export function safeWebUrl(value?: string) { try { const url = new URL(value || ""); return ["http:", "https:"].includes(url.protocol) ? url.href : undefined; } catch { return undefined; } }
+function domain(value: string) { try { return new URL(value).hostname.replace(/^www\./, ""); } catch { return "Source"; } }
+function Badge({ verdict }: { verdict: string }) { const v = verdictStyle(verdict); return <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold" style={{ background: v.bg, color: v.color }}><v.icon size={12}/>{v.label}</span>; }
+interface Props { payload: VerifyPayload; onBack: () => void; onNewVerification: (p: VerifyPayload) => void; savedReport?: VerificationReport; onComplete?: (r: VerificationReport) => void; }
 
-import { VerifyTask } from "@/components/Hero";
-
-interface VerifyResultsProps {
-  task: VerifyTask;
-  onBack: () => void;
-}
-
-export default function VerifyResults({ task, onBack }: VerifyResultsProps) {
-  const [currentStep, setCurrentStep] = useState("");
-  const [stepStatus, setStepStatus] = useState<Record<string, string>>({});
-  const [stepDetails, setStepDetails] = useState<Record<string, any>>({});
-  const [report, setReport] = useState<any>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [expandedClaim, setExpandedClaim] = useState<number | null>(null);
-  const [urlMetadata, setUrlMetadata] = useState<any>(null);
-  const [extractedClaims, setExtractedClaims] = useState<any[]>([]);
-  const eventSourceRef = useRef<AbortController | null>(null);
+export default function VerifyResults({ payload, onBack, onNewVerification, savedReport, onComplete }: Props) {
+  const [report, setReport] = useState<VerificationReport | null>(savedReport || null);
+  const [loading, setLoading] = useState(!savedReport);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState<Record<string, string>>({});
+  const [current, setCurrent] = useState("");
+  const [claims, setClaims] = useState<{ claim_text: string }[]>(savedReport?.claims || []);
+  const [meta, setMeta] = useState(savedReport?.url_metadata);
+  const [tab, setTab] = useState("overview");
+  const [filter, setFilter] = useState("all");
+  const [expanded, setExpanded] = useState<number | null>(0);
+  const [retry, setRetry] = useState(0);
+  const completeRef = useRef(onComplete);
+  completeRef.current = onComplete;
+  const label = payload.query || payload.file?.name || "Uploaded source";
 
   useEffect(() => {
-    const abortController = new AbortController();
-    eventSourceRef.current = abortController;
-
-    async function startVerification() {
+    if (savedReport) { setReport(savedReport); setLoading(false); return; }
+    const controller = new AbortController();
+    setReport(null); setLoading(true); setError(""); setStatus({}); setCurrent(""); setClaims([]); setMeta(undefined); setTab("overview");
+    async function run() {
+      // React's development effect check cleans up before this microtask.
+      // Do not send a paid verification request from the discarded effect.
+      await Promise.resolve();
+      if (controller.signal.aborted) return;
+      let metadata: VerificationReport["url_metadata"];
       try {
-        let response;
-
-        if (task.type === 'file') {
-          const formData = new FormData();
-          formData.append("file", task.data);
-          if (task.extraText) {
-            formData.append("extra_text", task.extraText);
-          }
-          
-          response = await fetch(`${API_URL}/verify/file`, {
-            method: "POST",
-            body: formData,
-            signal: abortController.signal,
-          });
+        let response: Response;
+        if (payload.type === "text" || payload.type === "url") {
+          const query = payload.query?.trim() || "";
+          const body = payload.type === "url" || /^https?:\/\//i.test(query) ? { url: query } : { text: query };
+          response = await fetch(API_URL + "/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
         } else {
-          const queryText = task.data;
-          const isUrl = /^https?:\/\//i.test(queryText.trim());
-          const body = isUrl ? { url: queryText.trim() } : { text: queryText.trim() };
-
-          response = await fetch(`${API_URL}/verify`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-            signal: abortController.signal,
-          });
+          const body = new FormData(); if (payload.file) body.append("file", payload.file); body.append("source_type", payload.type);
+          response = await fetch(API_URL + "/verify-upload", { method: "POST", body, signal: controller.signal });
         }
-
-        if (!response.ok) {
-          try {
-            const errData = await response.json();
-            throw new Error(errData.detail || `Server error: ${response.status}`);
-          } catch {
-            throw new Error(`Server error: ${response.status}`);
-          }
-        }
-
+        if (!response.ok) { let message = "Server error: " + response.status; try { const data = await response.json(); if (typeof data.detail === "string") message = data.detail; } catch {} throw new Error(message); }
+        if (!response.headers.get("content-type")?.includes("text/event-stream")) { const data = await response.json(); throw new Error(data.error || data.detail || "The server did not return a verification stream."); }
         const reader = response.body?.getReader();
-        if (!reader) throw new Error("No response stream");
-
+        if (!reader) throw new Error("The verification stream is unavailable.");
         const decoder = new TextDecoder();
-        let buffer = "";
-        // Persist across chunks so multi-chunk events are handled correctly
-        let pendingEventType = "";
-        let pendingData = "";
-
-        const dispatchEvent = (eventType: string, rawData: string) => {
-          try {
-            const data = JSON.parse(rawData);
-            if (eventType === "pipeline_step") {
-              const step = data.step;
-              const status = data.status;
-              setCurrentStep(step);
-              setStepStatus((prev) => ({ ...prev, [step]: status }));
-              if (data.detail) {
-                setStepDetails((prev) => ({ ...prev, [step]: data.detail }));
-                if (step === "preprocess" && status === "completed" && data.detail.url_metadata) {
-                  setUrlMetadata(data.detail.url_metadata);
-                }
-                if (step === "extract" && status === "completed" && data.detail.claims) {
-                  setExtractedClaims(data.detail.claims);
-                }
-              }
-            } else if (eventType === "complete") {
-              setReport(data);
-              setLoading(false);
-            } else if (eventType === "error") {
-              setError(data.message || "An error occurred");
-              setLoading(false);
+        let buffer = "", eventName = "", terminal = false;
+        const lineReceived = (raw: string) => {
+          const line = raw.replace(/\r$/, "");
+          if (line.startsWith("event:")) { eventName = line.slice(6).trim(); return; }
+          if (!line.startsWith("data:")) return;
+          let data;
+          try { data = JSON.parse(line.slice(5).trim()); } catch { return; }
+          if (eventName === "pipeline_step") {
+            setCurrent(data.step); setStatus(previous => ({ ...previous, [data.step]: data.status }));
+            if (data.detail?.url_metadata) { metadata = data.detail.url_metadata; setMeta(metadata); }
+            if (data.step === "claim_extraction" && data.detail?.claims) setClaims(data.detail.claims);
+          } else if (eventName === "error") {
+            terminal = true; setError(data.message || "Verification could not finish."); setLoading(false);
+            if (data.step) setStatus(previous => ({ ...previous, [data.step]: "failed" }));
+          } else if (eventName === "complete") {
+            terminal = true;
+            if (data.errors?.length) setError(data.errors.join(" "));
+            else if (!Array.isArray(data.verdicts) || !data.verdicts.length) setError("No checkable claims were returned. Try adding more context to your source.");
+            else {
+              const completed: VerificationReport = { ...data, url_metadata: metadata };
+              setReport(completed); setTab("overview"); completeRef.current?.(completed);
             }
-          } catch {
-            // Skip non-JSON data lines
+            setLoading(false);
           }
+          eventName = "";
         };
-
         while (true) {
           const { done, value } = await reader.read();
-          
-          if (value) {
-            buffer += decoder.decode(value, { stream: true });
-          }
-          
-          const lines = buffer.split("\n");
-          // Keep the last (potentially incomplete) line in the buffer, unless done
-          if (!done) {
-            buffer = lines.pop() || "";
-          } else {
-            buffer = "";
-          }
-
-          for (const line of lines) {
-            if (line.startsWith("event: ")) {
-              pendingEventType = line.slice(7).trim();
-            } else if (line.startsWith("data: ")) {
-              pendingData = line.slice(6).trim();
-            } else if (line.trim() === "") {
-              // Empty line = SSE event terminator, dispatch now
-              if (pendingEventType && pendingData) {
-                dispatchEvent(pendingEventType, pendingData);
-              }
-              pendingEventType = "";
-              pendingData = "";
-            }
-          }
-          
-          if (done) {
-            // Flush any pending event that wasn't terminated with an empty line
-            if (pendingEventType && pendingData) {
-              dispatchEvent(pendingEventType, pendingData);
-            }
-            // Also try dispatching if we only have data (no event type = treat as complete)
-            if (!pendingEventType && pendingData) {
-              dispatchEvent("complete", pendingData);
-            }
-            break;
-          }
+          if (done) { buffer += decoder.decode(); if (buffer.trim()) lineReceived(buffer); break; }
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n"); buffer = lines.pop() || "";
+          lines.forEach(lineReceived);
         }
-
-        setLoading(false);
-      } catch (err: any) {
-        if (err.name !== "AbortError") {
-          setError(err.message || "Connection failed");
-          setLoading(false);
-        }
-      }
+        if (!terminal) throw new Error("The connection ended before your report was ready. Please try again.");
+      } catch (e) { if (!controller.signal.aborted) { setError(e instanceof Error ? e.message : "Could not connect to the verification engine."); setLoading(false); } }
     }
+    run(); return () => controller.abort();
+  }, [payload, savedReport, retry]);
 
-    startVerification();
+  const verdicts = report?.verdicts || [];
+  const counts = VERDICTS.map(v => verdicts.filter(item => verdictStyle(item.verdict).key === v.key).length);
+  const sourceMap = new Map<string, EvidenceSource>();
+  verdicts.forEach(v => v.sources?.forEach(source => { const url = safeWebUrl(source.url); if (url) sourceMap.set(url, { ...source, url }); }));
+  const sources = Array.from(sourceMap.values());
+  const completedSteps = STEPS.filter(s => status[s.key] === "completed").length;
+  const title = meta?.title || (payload.type === "url" ? domain(label) : payload.type === "text" ? "Claim verification" : payload.file?.name || "Source verification");
+  const filtered = verdicts.map((v, i) => ({ v, i })).filter(({ v }) => filter === "all" || verdictStyle(v.verdict).key === filter);
+  const exportUrl = (path?: string | null) => path && /^\/download\/(pdf|ppt)\/[a-zA-Z0-9_-]+$/.test(path) ? API_URL + path : undefined;
 
-    return () => {
-      abortController.abort();
-    };
-  }, [task]);
+  const processing = <div className="grid items-start gap-6 lg:grid-cols-[1fr_1fr]">
+    <section className="surface-card p-6"><div className="mb-6 flex items-center justify-between"><h2 className="section-heading">Verification progress</h2><span className="text-xs muted">{report ? 7 : completedSteps} of 7 steps</span></div>
+      <ol>{STEPS.map((s, i) => { const done = !!report || status[s.key] === "completed"; const active = !done && current === s.key && loading; const failed = status[s.key] === "failed"; return <li key={s.key} className="relative flex gap-4 pb-6 last:pb-0">{i < 6 && <span className="absolute left-[15px] top-8 h-[calc(100%-30px)] w-px bg-[#e2ebe4]"/>}<span className={"relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border " + (done ? "border-[#d3e8da] bg-[#eaf4ed] text-[#28764e]" : failed ? "border-[#eed2cf] bg-[#fff0ee] text-[#b2544e]" : active ? "border-[#b4d2bf] bg-[#f1f8f3] text-[#176b4c]" : "border-[#e6ebe7] bg-white text-[#a0ada3]")}>{done ? <Check size={15}/> : active ? <Loader2 size={15} className="animate-spin"/> : failed ? <XCircle size={15}/> : <s.icon size={14}/>}</span><div className="pt-0.5"><h3 className={"text-xs font-semibold " + (!done && !active && !failed ? "text-[#8d9a90]" : "")}>{s.title}{active && <span className="ml-2 text-[10px] font-normal text-[#176b4c]">In progress</span>}</h3><p className="mt-1 text-[11px] leading-5 muted">{s.note}</p></div></li>; })}</ol>
+    </section>
+    <div className="space-y-5"><section className="surface-card p-6"><p className="eyebrow mb-3">Source under review</p><p className="break-words text-sm leading-6">{meta?.title || label}</p><span className="mt-4 inline-block rounded bg-[#f2f5f2] px-2 py-1 text-[10px] capitalize muted">{payload.type === "url" ? "Web article" : payload.type + " source"}</span></section><section className="surface-card p-6"><h2 className="section-heading mb-1">Claims identified</h2><p className="text-xs muted">{claims.length ? claims.length + " claims selected for evidence review" : "Checkable statements will appear as they’re found."}</p><div className="mt-5 space-y-4">{claims.map((claim, i) => <div key={i} className="flex gap-3 border-b border-[#edf1ed] pb-4 last:border-0 last:pb-0"><span className="pt-0.5 font-mono text-[10px] text-[#91a197]">{String(i + 1).padStart(2, "0")}</span><p className="text-xs leading-6 text-[#516458]">{claim.claim_text}</p></div>)}{!claims.length && <div className="flex items-center gap-2 rounded-lg bg-[#f7faf7] p-4 text-xs muted">{loading ? <><Loader2 size={14} className="animate-spin"/>Reading your source…</> : "No claims extracted yet."}</div>}</div></section></div>
+  </div>;
 
-  /* ─── Credibility gauge ─── */
-  const credibility = report?.overall_assessment?.overall_credibility ?? 0;
-  const credibilityPercent = Math.round(credibility * 100);
-  const credibilityColor =
-    credibilityPercent >= 70 ? "#4ADE80" : credibilityPercent >= 40 ? "#FBBF24" : "#F87171";
-
-  return (
-    <div className="min-h-screen bg-[#080C14] text-white">
-      {/* Header */}
-      <div className="sticky top-0 z-50 border-b" style={{ background: "rgba(8,12,20,0.9)", borderColor: "rgba(255,255,255,0.06)", backdropFilter: "blur(20px)" }}>
-        <div className="max-w-6xl mx-auto px-4 sm:px-8 py-4 flex items-center gap-4">
-          <button onClick={onBack} className="p-2 rounded-xl hover:bg-white/5 transition-colors">
-            <ArrowLeft size={20} className="text-slate-400" />
-          </button>
-          <div className="flex-1 min-w-0">
-            <h1 className="text-lg font-semibold truncate" style={{ fontFamily: "var(--font-display)" }}>
-              Verification Results
-            </h1>
-            <p className="text-xs text-slate-500 truncate" style={{ fontFamily: "var(--font-body)" }}>
-              {task.type === 'file' 
-                ? `Document: ${task.data.name}` 
-                : task.data.slice(0, 120) + (task.data.length > 120 ? "..." : "")}
-            </p>
-          </div>
-          {loading && (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full" style={{ background: "rgba(59,130,246,0.1)", border: "1px solid rgba(59,130,246,0.2)" }}>
-              <Loader2 size={14} className="text-blue-400 animate-spin" />
-              <span className="text-xs text-blue-400" style={{ fontFamily: "var(--font-body)" }}>Analyzing...</span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="max-w-6xl mx-auto px-4 sm:px-8 py-8 space-y-8">
-        {/* Pipeline progress */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="p-6 rounded-2xl"
-          style={{ background: "rgba(13,19,32,0.7)", border: "1px solid rgba(255,255,255,0.06)" }}
-        >
-          <h2 className="text-sm font-semibold text-slate-400 mb-4 tracking-wider uppercase" style={{ fontFamily: "var(--font-display)" }}>
-            Pipeline Progress
-          </h2>
-          <div className="flex flex-wrap gap-3">
-            {PIPELINE_STEPS.map((step, i) => {
-              const status = stepStatus[step.key];
-              const isActive = currentStep === step.key && loading;
-              const isCompleted = status === "completed";
-              const StepIcon = step.icon;
-
-              return (
-                <div
-                  key={step.key}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm transition-all duration-300"
-                  style={{
-                    background: isCompleted ? "rgba(74,222,128,0.08)" : isActive ? "rgba(59,130,246,0.08)" : "rgba(255,255,255,0.02)",
-                    border: `1px solid ${isCompleted ? "rgba(74,222,128,0.2)" : isActive ? "rgba(59,130,246,0.2)" : "rgba(255,255,255,0.05)"}`,
-                    color: isCompleted ? "#4ADE80" : isActive ? "#60A5FA" : "#64748B",
-                  }}
-                >
-                  {isActive ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : isCompleted ? (
-                    <CheckCircle2 size={14} />
-                  ) : (
-                    <StepIcon size={14} />
-                  )}
-                  <span style={{ fontFamily: "var(--font-body)" }}>{step.label}</span>
-                </div>
-              );
-            })}
-          </div>
-          {/* Step details */}
-          {currentStep && stepDetails[currentStep] && (
-            <motion.p
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="mt-3 text-xs text-slate-500"
-              style={{ fontFamily: "var(--font-body)" }}
-            >
-              {stepDetails[currentStep]?.message || JSON.stringify(stepDetails[currentStep])}
-            </motion.p>
-          )}
-        </motion.div>
-
-        {/* URL Metadata Preview */}
-        <AnimatePresence>
-          {urlMetadata && urlMetadata.title && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              className="rounded-2xl overflow-hidden flex flex-col sm:flex-row group"
-              style={{
-                background: "rgba(13,19,32,0.8)",
-                border: "1px solid rgba(255,255,255,0.08)",
-                boxShadow: "0 10px 30px rgba(0,0,0,0.5)",
-              }}
-            >
-              {urlMetadata.image && (
-                <div className="w-full sm:w-64 h-48 sm:h-auto shrink-0 relative overflow-hidden bg-white/5">
-                  <img
-                    src={urlMetadata.image}
-                    alt={urlMetadata.title}
-                    className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                  />
-                  <div className="absolute inset-0 border-r border-white/5" />
-                </div>
-              )}
-              <div className="p-6 flex flex-col justify-center min-w-0 flex-1">
-                {urlMetadata.site_name && (
-                  <span className="text-xs font-semibold tracking-wider text-blue-400 uppercase mb-2" style={{ fontFamily: "var(--font-display)" }}>
-                    {urlMetadata.site_name}
-                  </span>
-                )}
-                <h3 className="text-lg font-bold text-white leading-tight mb-2 line-clamp-2" style={{ fontFamily: "var(--font-display)" }}>
-                  {urlMetadata.title}
-                </h3>
-                {urlMetadata.description && (
-                  <p className="text-sm text-slate-400 line-clamp-3 leading-relaxed" style={{ fontFamily: "var(--font-body)" }}>
-                    {urlMetadata.description}
-                  </p>
-                )}
-                {task.type === 'text' && /^https?:\/\//i.test(task.data) && (
-                  <a
-                    href={task.data.trim()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-4 flex items-center gap-1.5 text-xs text-slate-500 hover:text-blue-400 transition-colors w-max"
-                    style={{ fontFamily: "var(--font-body)" }}
-                  >
-                    <ExternalLink size={12} />
-                    <span>View Original Article</span>
-                  </a>
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Extracted Claims Display */}
-        <AnimatePresence>
-          {extractedClaims.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4 }}
-              className="p-6 rounded-2xl"
-              style={{ background: "rgba(13,19,32,0.7)", border: "1px solid rgba(59,130,246,0.15)" }}
-            >
-              <div className="flex items-center gap-3 mb-4">
-                <div className="p-2 rounded-lg" style={{ background: "rgba(59,130,246,0.1)" }}>
-                  <Search size={18} className="text-blue-400" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-white" style={{ fontFamily: "var(--font-display)" }}>
-                    Extracted Claims
-                  </h2>
-                  <p className="text-xs text-slate-500" style={{ fontFamily: "var(--font-body)" }}>
-                    {extractedClaims.length} verifiable claim{extractedClaims.length !== 1 ? "s" : ""} identified
-                    {loading && currentStep !== "extract" && " · Now researching via Tavily..."}
-                  </p>
-                </div>
-              </div>
-              <div className="space-y-3">
-                {extractedClaims.map((claim: any, i: number) => (
-                  <motion.div
-                    key={i}
-                    initial={{ opacity: 0, x: -10 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: 0.06 * i }}
-                    className="flex items-start gap-3 p-4 rounded-xl"
-                    style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.05)" }}
-                  >
-                    <span
-                      className="flex-shrink-0 w-7 h-7 flex items-center justify-center rounded-full text-xs font-bold"
-                      style={{ background: "rgba(59,130,246,0.15)", color: "#60A5FA" }}
-                    >
-                      {claim.id || i + 1}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm text-slate-200 leading-relaxed" style={{ fontFamily: "var(--font-body)" }}>
-                        {claim.claim_text}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2 mt-2">
-                        {claim.category && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-medium"
-                            style={{ background: "rgba(139,92,246,0.1)", color: "#A78BFA", border: "1px solid rgba(139,92,246,0.2)" }}>
-                            {claim.category}
-                          </span>
-                        )}
-                        {claim.importance && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-medium"
-                            style={{
-                              background: claim.importance >= 4 ? "rgba(251,191,36,0.1)" : "rgba(148,163,184,0.1)",
-                              color: claim.importance >= 4 ? "#FBBF24" : "#94A3B8",
-                              border: `1px solid ${claim.importance >= 4 ? "rgba(251,191,36,0.2)" : "rgba(148,163,184,0.15)"}`,
-                            }}>
-                            Importance: {claim.importance}/5
-                          </span>
-                        )}
-                      </div>
-                      {claim.context && (
-                        <p className="text-xs text-slate-500 mt-1.5 leading-relaxed" style={{ fontFamily: "var(--font-body)" }}>
-                          {claim.context}
-                        </p>
-                      )}
-                    </div>
-                  </motion.div>
-                ))}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Error */}
-        {error && (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="p-5 rounded-2xl"
-            style={{ background: "rgba(248,113,113,0.08)", border: "1px solid rgba(248,113,113,0.2)" }}
-          >
-            <div className="flex items-center gap-3">
-              <XCircle size={20} className="text-red-400" />
-              <p className="text-red-300 text-sm" style={{ fontFamily: "var(--font-body)" }}>{error}</p>
-            </div>
-          </motion.div>
-        )}
-
-        {/* Report */}
-        <AnimatePresence>
-          {report && (
-            <>
-              {/* Overall Assessment Card */}
-              <motion.div
-                initial={{ opacity: 0, y: 30 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.1 }}
-                className="p-6 rounded-2xl"
-                style={{ background: "rgba(13,19,32,0.7)", border: "1px solid rgba(255,255,255,0.06)" }}
-              >
-                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
-                  {/* Credibility gauge */}
-                  <div className="relative flex-shrink-0">
-                    <svg width="120" height="120" viewBox="0 0 120 120">
-                      <circle cx="60" cy="60" r="50" fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="8" />
-                      <circle
-                        cx="60" cy="60" r="50" fill="none"
-                        stroke={credibilityColor}
-                        strokeWidth="8"
-                        strokeLinecap="round"
-                        strokeDasharray={`${credibilityPercent * 3.14} 314`}
-                        transform="rotate(-90 60 60)"
-                        style={{ filter: `drop-shadow(0 0 8px ${credibilityColor})` }}
-                      />
-                    </svg>
-                    <div className="absolute inset-0 flex flex-col items-center justify-center">
-                      <span className="text-2xl font-bold" style={{ color: credibilityColor, fontFamily: "var(--font-display)" }}>
-                        {credibilityPercent}%
-                      </span>
-                      <span className="text-xs text-slate-500">Credibility</span>
-                    </div>
-                  </div>
-
-                  {/* Stats */}
-                  <div className="flex-1">
-                    <h2 className="text-xl font-bold text-white mb-2" style={{ fontFamily: "var(--font-display)" }}>
-                      Overall Assessment
-                    </h2>
-                    <p className="text-sm text-slate-400 mb-4" style={{ fontFamily: "var(--font-body)" }}>
-                      {report.overall_assessment?.summary}
-                    </p>
-                    <div className="flex flex-wrap gap-3">
-                      {[
-                        { label: "True", count: report.overall_assessment?.true_count ?? 0, color: "#4ADE80" },
-                        { label: "False", count: report.overall_assessment?.false_count ?? 0, color: "#F87171" },
-                        { label: "Partial", count: report.overall_assessment?.partial_count ?? 0, color: "#FBBF24" },
-                        { label: "Unverifiable", count: report.overall_assessment?.unverifiable_count ?? 0, color: "#94A3B8" },
-                      ].map((stat) => (
-                        <div
-                          key={stat.label}
-                          className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm"
-                          style={{ background: `${stat.color}10`, border: `1px solid ${stat.color}30` }}
-                        >
-                          <div className="w-2 h-2 rounded-full" style={{ background: stat.color }} />
-                          <span style={{ color: stat.color, fontFamily: "var(--font-body)" }}>
-                            {stat.count} {stat.label}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
-
-              {/* Individual Verdicts */}
-              <div className="space-y-4">
-                <h2 className="text-sm font-semibold text-slate-400 tracking-wider uppercase" style={{ fontFamily: "var(--font-display)" }}>
-                  Claim-by-Claim Analysis ({report.verdicts?.length || 0} claims)
-                </h2>
-                {report.verdicts?.map((v: any, i: number) => {
-                  const style = getVerdictStyle(v.verdict);
-                  const VerdictIcon = style.icon;
-                  const isExpanded = expandedClaim === i;
-
-                  return (
-                    <motion.div
-                      key={i}
-                      initial={{ opacity: 0, y: 20 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: 0.05 * i }}
-                      className="rounded-2xl overflow-hidden"
-                      style={{ background: "rgba(13,19,32,0.7)", border: `1px solid ${style.border}` }}
-                    >
-                      {/* Claim header */}
-                      <button
-                        onClick={() => setExpandedClaim(isExpanded ? null : i)}
-                        className="w-full flex items-start gap-4 p-5 text-left hover:bg-white/[0.02] transition-colors"
-                      >
-                        <div className="mt-0.5 p-2 rounded-lg" style={{ background: style.bg }}>
-                          <VerdictIcon size={18} style={{ color: style.color }} />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm text-white font-medium leading-relaxed" style={{ fontFamily: "var(--font-body)" }}>
-                            {v.claim_text}
-                          </p>
-                          <div className="flex items-center gap-3 mt-2">
-                            <span className="text-xs px-2 py-0.5 rounded-full font-medium" style={{ background: style.bg, color: style.color, border: `1px solid ${style.border}` }}>
-                              {v.verdict}
-                            </span>
-                            <span className="text-xs text-slate-500">
-                              {Math.round((v.confidence || 0) * 100)}% confidence
-                            </span>
-                          </div>
-                        </div>
-                        {isExpanded ? <ChevronUp size={18} className="text-slate-500 mt-1" /> : <ChevronDown size={18} className="text-slate-500 mt-1" />}
-                      </button>
-
-                      {/* Expanded details */}
-                      <AnimatePresence>
-                        {isExpanded && (
-                          <motion.div
-                            initial={{ height: 0, opacity: 0 }}
-                            animate={{ height: "auto", opacity: 1 }}
-                            exit={{ height: 0, opacity: 0 }}
-                            className="border-t overflow-hidden"
-                            style={{ borderColor: "rgba(255,255,255,0.05)" }}
-                          >
-                            <div className="p-5 space-y-4">
-                              {/* Explanation */}
-                              <div>
-                                <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" style={{ fontFamily: "var(--font-display)" }}>
-                                  Explanation
-                                </h4>
-                                <p className="text-sm text-slate-300 leading-relaxed" style={{ fontFamily: "var(--font-body)" }}>
-                                  {v.explanation}
-                                </p>
-                              </div>
-
-                              {/* Key Evidence */}
-                              {v.key_evidence && (
-                                <div>
-                                  <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" style={{ fontFamily: "var(--font-display)" }}>
-                                    Key Evidence
-                                  </h4>
-                                  <p className="text-sm text-slate-300 leading-relaxed" style={{ fontFamily: "var(--font-body)" }}>
-                                    {v.key_evidence}
-                                  </p>
-                                </div>
-                              )}
-
-                              {/* Sources */}
-                              {v.sources && v.sources.length > 0 && (
-                                <div>
-                                  <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" style={{ fontFamily: "var(--font-display)" }}>
-                                    Sources
-                                  </h4>
-                                  <div className="space-y-2">
-                                    {v.sources.map((src: any, j: number) => (
-                                      <a
-                                        key={j}
-                                        href={src.url}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="flex items-start gap-3 p-3 rounded-xl hover:bg-white/[0.03] transition-colors group"
-                                        style={{ border: "1px solid rgba(255,255,255,0.04)" }}
-                                      >
-                                        <ExternalLink size={14} className="text-slate-500 group-hover:text-blue-400 mt-0.5 flex-shrink-0" />
-                                        <div className="min-w-0">
-                                          <p className="text-sm text-slate-300 font-medium truncate group-hover:text-blue-300 transition-colors">
-                                            {src.title}
-                                          </p>
-                                          {src.relevance && (
-                                            <p className="text-xs text-slate-500 mt-0.5">{src.relevance}</p>
-                                          )}
-                                        </div>
-                                      </a>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </motion.div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </AnimatePresence>
-
-        {/* Loading skeleton */}
-        {loading && !report && !error && (
-          <div className="space-y-4">
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="p-6 rounded-2xl animate-pulse"
-                style={{ background: "rgba(13,19,32,0.5)", border: "1px solid rgba(255,255,255,0.04)" }}
-              >
-                <div className="h-4 w-3/4 rounded bg-white/5 mb-3" />
-                <div className="h-3 w-1/2 rounded bg-white/5" />
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+  return <div className="workspace-enter">
+    <button onClick={onBack} className="mb-6 flex items-center gap-1.5 text-xs muted hover:text-[#176b4c]"><ArrowLeft size={13}/>Back to workspace</button>
+    <div className="mb-7 flex flex-wrap items-start justify-between gap-5"><div className="min-w-0 flex-1"><p className="eyebrow mb-2">{loading ? "Research in progress" : error ? "Verification interrupted" : "Verification report"}</p><h1 className="page-heading max-w-[850px] break-words">{loading ? "Following the evidence." : error ? "Let’s give that another look." : title}</h1><p className="mt-3 text-xs leading-6 muted">{loading ? "Praman is checking your claims against web sources. Keep this page open while we work." : error ? "Your source could not be fully verified. Review the details below." : verdicts.length + " claims reviewed · " + sources.length + " cited sources · AI-assisted analysis"}</p>{payload.type === "url" && safeWebUrl(payload.query) && <a href={safeWebUrl(payload.query)} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[#176b4c]">View original source<ExternalLink size={11}/></a>}</div>
+      {report && <div className="flex flex-wrap gap-2">{exportUrl(report.report_files?.pdf_url) && <a className="primary-button" href={exportUrl(report.report_files?.pdf_url)} target="_blank" rel="noopener noreferrer"><Download size={14}/>Export PDF</a>}{exportUrl(report.report_files?.ppt_url) && <a className="secondary-button" href={exportUrl(report.report_files?.ppt_url)} target="_blank" rel="noopener noreferrer">Slides<ExternalLink size={13}/></a>}</div>}
     </div>
-  );
+    {error && <div role="alert" className="mb-6 rounded-xl border border-[#edd6ce] bg-[#fff6f2] p-5"><div className="flex gap-3"><AlertCircle size={20} className="shrink-0 text-[#b46243]"/><div><h2 className="text-sm font-semibold">We couldn’t complete this check</h2><p className="mt-2 break-words text-xs leading-6 text-[#896454]">{error}</p><div className="mt-4 flex flex-wrap gap-2"><button className="secondary-button" onClick={() => setRetry(n => n + 1)}><RotateCcw size={13}/>Try again</button><button className="secondary-button" onClick={onBack}>Edit source</button></div></div></div></div>}
+    {!report ? <div aria-live="polite">{processing}</div> : <>
+      <div className="mb-7 flex gap-6 overflow-x-auto border-b border-[#dfe7e1]" aria-label="Report sections">{[{ key: "overview", label: "Overview" }, { key: "claims", label: "Claims & evidence" }, { key: "sources", label: "Sources" }, { key: "processing", label: "Process" }].map(t => <button key={t.key} onClick={() => setTab(t.key)} aria-pressed={tab === t.key} className={"whitespace-nowrap border-b-2 pb-3.5 text-xs font-medium " + (tab === t.key ? "border-[#176b4c] text-[#176b4c]" : "border-transparent text-[#839087] hover:text-[#176b4c]")}>{t.label}{t.key === "claims" && <span className="ml-2 rounded bg-[#e8eee9] px-1.5 py-0.5 text-[9px]">{verdicts.length}</span>}</button>)}</div>
+      {tab === "processing" ? processing : tab === "sources" ? <section className="surface-card p-6"><h2 className="section-heading">The source trail</h2><p className="mb-6 mt-2 text-xs muted">Open the original publications to inspect the context behind each finding.</p>{sources.length ? <div className="divide-y divide-[#e8eee9]">{sources.map((source, i) => <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer" className="flex items-start gap-4 py-5 first:pt-0"><span className="font-mono text-xs muted">{String(i + 1).padStart(2, "0")}</span><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium text-[#176b4c]">{source.title || domain(source.url)}</p><p className="mt-1 text-[11px] muted">{domain(source.url)}</p>{source.relevance && <p className="mt-2 text-xs leading-6 muted">{source.relevance}</p>}</div><ExternalLink size={15} className="shrink-0 text-[#7a9885]"/></a>)}</div> : <p className="rounded-lg bg-[#f5f7f5] p-5 text-xs muted">No source links were returned for this report. Treat its findings as unresolved until you can inspect evidence.</p>}</section> : <>
+        {tab === "overview" && <><div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">{VERDICTS.map((v, i) => <button key={v.key} onClick={() => { setFilter(v.key); setTab("claims"); }} className="surface-card p-5 text-left hover:border-[#bdd5c5]"><div className="mb-4 flex items-center justify-between"><span className="text-[11px] muted">{v.label}</span><v.icon size={16} style={{ color: v.color }}/></div><div className="flex items-end justify-between"><span className="text-3xl font-medium tracking-tight" style={{ color: v.color }}>{counts[i]}</span><ArrowRight size={14} className="mb-1 text-[#a2b1a7]"/></div></button>)}</div>
+        <section className="surface-card mb-6 p-6"><div className="mb-4 flex items-center gap-2"><BookOpen size={17} className="text-[#176b4c]"/><h2 className="section-heading">What the evidence tells us</h2></div><p className="text-sm leading-7 text-[#5f7166]">{report.overall_assessment?.summary || "Review the individual claims below for the findings and available source evidence."}</p><div className="mt-5 flex h-1.5 overflow-hidden rounded-full bg-[#edf1ee]" aria-label="Distribution of verdicts">{VERDICTS.map((v, i) => <span key={v.key} style={{ width: (counts[i] / Math.max(1, verdicts.length) * 100) + "%", background: v.color }}/>)}</div><p className="mt-3 text-[10px] leading-5 muted">Findings reflect the sources retrieved for this check. Unverified means evidence was insufficient; it does not mean a claim is false.</p></section></>}
+        <section className="surface-card overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e3e9e5] px-6 py-5"><div><h2 className="section-heading">A closer look at the claims</h2><p className="mt-1 text-[11px] muted">Expand a claim to review the reasoning and original sources.</p></div><select aria-label="Filter claims by verdict" value={filter} onChange={e => setFilter(e.target.value)} className="input-field text-xs"><option value="all">All verdicts ({verdicts.length})</option>{VERDICTS.map((v, i) => <option key={v.key} value={v.key}>{v.label} ({counts[i]})</option>)}</select></div>
+        <div className="divide-y divide-[#e7ede8]">{filtered.length ? filtered.map(({ v, i }) => <article key={i}><button onClick={() => setExpanded(expanded === i ? null : i)} aria-expanded={expanded === i} aria-controls={"claim-detail-" + i} className="flex w-full items-start gap-3 p-5 text-left hover:bg-[#fafcfb] sm:gap-4 sm:px-6"><span className="mt-1 font-mono text-[10px] text-[#9aaa9e]">{String(i + 1).padStart(2, "0")}</span><div className="min-w-0 flex-1"><p className="mb-3 text-sm font-medium leading-6">{v.claim_text}</p><div className="flex flex-wrap items-center gap-3"><Badge verdict={v.verdict}/>{typeof v.confidence === "number" && <span className="text-[10px] muted">AI confidence: {Math.round(Math.min(1, Math.max(0, v.confidence)) * 100)}%</span>}<span className="text-[10px] muted">{v.sources?.filter(s => safeWebUrl(s.url)).length || 0} cited sources</span></div></div><ChevronDown size={16} className={"mt-1 shrink-0 text-[#7d9586] transition-transform " + (expanded === i ? "rotate-180" : "")}/></button>
+        {expanded === i && <div id={"claim-detail-" + i} className="border-t border-[#edf1ed] bg-[#fafcfb] p-6 sm:pl-14"><p className="eyebrow mb-2">Reasoning</p><p className="text-xs leading-7 text-[#62756a]">{v.explanation || "No detailed explanation was returned."}</p>{v.key_evidence && <div className="mt-5 border-l-2 border-[#aacdb5] pl-4"><p className="eyebrow mb-2">Key evidence</p><p className="text-xs leading-7 text-[#526e5c]">{v.key_evidence}</p></div>}<div className="mt-5"><p className="eyebrow mb-3">Source references</p>{v.sources?.some(s => safeWebUrl(s.url)) ? <div className="grid gap-2 xl:grid-cols-2">{v.sources.filter(s => safeWebUrl(s.url)).map((s, j) => <a key={j} href={safeWebUrl(s.url)} target="_blank" rel="noopener noreferrer" className="flex items-start gap-3 rounded-lg border border-[#e0e8e2] bg-white p-3 hover:border-[#adc8b6]"><Globe2 size={15} className="mt-0.5 shrink-0 text-[#739781]"/><div className="min-w-0 flex-1"><p className="break-words text-xs font-medium text-[#3c6750]">{s.title || domain(s.url)}</p><p className="mt-1 text-[10px] muted">{domain(s.url)}</p></div><ExternalLink size={12} className="mt-0.5 shrink-0 muted"/></a>)}</div> : <p className="text-xs muted">No source links were provided for this claim.</p>}</div><p className="mt-5 text-[10px] muted">AI confidence is a model estimate, not a measured probability of truth.</p></div>}</article>) : <p className="p-8 text-center text-sm muted">No claims with this verdict.</p>}</div></section>
+      </>}
+      <ChatWidget reportContext={JSON.stringify({ summary: report.overall_assessment?.summary, verdicts })} onNewSource={onNewVerification}/>
+    </>}
+  </div>;
 }

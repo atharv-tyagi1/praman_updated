@@ -6,13 +6,13 @@ AI-based Fact-Check & Claim Verification System
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routers import verify, bonus
+from app.routers import verify, bonus, chat
 
 # ─── App Initialization ────────────────────────────────────────────────
 
 app = FastAPI(
     title="Truth-Engine API",
-    description="AI-based Fact-Check & Claim Verification System powered by Gemini and Tavily",
+    description="AI-based Fact-Check & Claim Verification System powered by Groq",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
@@ -39,6 +39,7 @@ app.add_middleware(
 
 app.include_router(verify.router, tags=["Verification"])
 app.include_router(bonus.router, tags=["Bonus Features"])
+app.include_router(chat.router, tags=["Chat"])
 
 # ─── Health Check ──────────────────────────────────────────────────────
 
@@ -61,16 +62,13 @@ async def health_check():
 @app.get("/health", tags=["Health"])
 async def detailed_health():
     """Detailed health check with dependency status."""
-    from app.config import OPENAI_API_KEY_EXTRACTOR, OPENAI_API_KEY_RESEARCHER, OPENAI_API_KEY_VERDICT, TAVILY_API_KEY_EXTRACTOR, TAVILY_API_KEY_RESEARCHER
+    from app.config import GROQ_API_KEY, TAVILY_API_KEY
     
     return {
-        "status": "healthy",
-        "service": "Truth-Engine API",
-        "dependencies": {
-            "openai_extractor_configured": bool(OPENAI_API_KEY_EXTRACTOR),
-            "openai_researcher_configured": bool(OPENAI_API_KEY_RESEARCHER),
-            "openai_verdict_configured": bool(OPENAI_API_KEY_VERDICT),
-            "tavily_extractor_configured": bool(TAVILY_API_KEY_EXTRACTOR),
-            "tavily_researcher_configured": bool(TAVILY_API_KEY_RESEARCHER),
-        }
+        "status": "active",
+        "api_version": "1.0",
+        "pipeline_ready": True,
+        "groq_configured": bool(GROQ_API_KEY and GROQ_API_KEY != "your_groq_api_key_here"),
+        "tavily_configured": bool(TAVILY_API_KEY),
+        "search_provider": "tavily" if TAVILY_API_KEY else "ddgs",
     }

@@ -7,10 +7,9 @@ True, False, Partially True, or Unverifiable — with confidence and citations.
 import json
 import asyncio
 import logging
-from openai import AsyncOpenAI
-from app.config import OPENAI_API_KEY_VERDICT, OPENAI_MODEL
+import groq
+from app.config import GROQ_MODEL, async_groq_client, GROQ_REASONING_OPTIONS
 from app.utils.prompts import VERDICT_SYSTEM_PROMPT, VERDICT_USER_PROMPT
-
 
 async def generate_verdicts(claims: list[dict], research_results: list[dict]) -> dict:
     """
@@ -22,47 +21,45 @@ async def generate_verdicts(claims: list[dict], research_results: list[dict]) ->
     for attempt in range(3):
         try:
             if attempt > 0:
-                delay = 15 * attempt
+                delay = 2 * attempt
                 logging.info(f"Verdict retry {attempt}/3 after {delay}s delay...")
                 await asyncio.sleep(delay)
             
-            client = AsyncOpenAI(api_key=OPENAI_API_KEY_VERDICT, base_url="https://api.groq.com/openai/v1")
-            claims_json = json.dumps(claims, indent=2, default=str)
-            evidence_json = json.dumps(research_results, indent=2, default=str)
+            # Strip down evidence to save token size
+            short_claims = [{"id": c.get("id"), "claim": c.get("claim_text")} for c in claims]
+            short_evidence = []
+            for r in research_results:
+                short_evidence.append({
+                    "claim_id": r.get("claim_id"),
+                    "evidence": r.get("evidence", [])
+                })
+
+            claims_json = json.dumps(short_claims, indent=1)
+            evidence_json = json.dumps(short_evidence, indent=1)
+
             
-            # Truncate evidence_json to avoid Groq TPM limits (12,000 TPM limit)
-            # ~20,000 chars total for the prompt is safe
-            max_evidence_chars = 18000
-            if len(evidence_json) > max_evidence_chars:
-                evidence_json = evidence_json[:max_evidence_chars] + "... [truncated]"
+            from datetime import datetime
+            today_str = datetime.now().strftime("%Y-%m-%d")
             
             prompt = VERDICT_USER_PROMPT.format(
                 claims_json=claims_json,
                 evidence_json=evidence_json,
+                today=today_str,
             )
             
-            response = await client.chat.completions.create(
-                model=OPENAI_MODEL,
+            completion = await async_groq_client.chat.completions.create(
+                model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": VERDICT_SYSTEM_PROMPT},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.1,
-                top_p=0.8,
-                max_tokens=8192,
-                response_format={"type": "json_object"}
+                max_completion_tokens=8192,
+                response_format={"type": "json_object"},
+                **GROQ_REASONING_OPTIONS,
             )
-            response_text = response.choices[0].message.content.strip()
             
-            import re
-            json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response_text, re.DOTALL)
-            if json_match:
-                response_text = json_match.group(1).strip()
-            else:
-                start = response_text.find('{')
-                end = response_text.rfind('}')
-                if start != -1 and end != -1:
-                    response_text = response_text[start:end+1]
+            response_text = completion.choices[0].message.content.strip()
             
             result = json.loads(response_text)
             
@@ -86,8 +83,12 @@ async def generate_verdicts(claims: list[dict], research_results: list[dict]) ->
         except Exception as e:
             last_error = str(e)
             error_str = str(e).lower()
-            if "429" in error_str or "quota" in error_str:
-                logging.warning(f"Verdict rate limited (attempt {attempt + 1}/3)")
+            if "json_validate_failed" in error_str or "json generation" in error_str:
+                logging.warning("Verdict JSON validation failed; retrying (attempt %s/3)", attempt + 1)
+                continue
+            if "429" in error_str or "quota" in error_str or "rate_limit_exceeded" in error_str or "413" in error_str:
+                logging.warning(f"Verdict rate limited, waiting 20s (attempt {attempt + 1}/3)")
+                await asyncio.sleep(20)
                 continue
             logging.error(f"Verdict error: {e}")
             return {

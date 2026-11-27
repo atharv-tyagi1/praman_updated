@@ -3,7 +3,7 @@ import base64
 import logging
 from typing import Optional
 from openai import AsyncOpenAI
-from app.config import OPENAI_API_KEY_EXTRACTOR
+from app.config import OPENAI_API_KEY_EXTRACTOR, GROQ_VISION_MODEL
 
 # Vision prompt for extracting claims out of an image file
 VISION_PROMPT = """You are an expert fact-checking AI. 
@@ -71,7 +71,7 @@ async def extract_text_from_file(file_bytes: bytes, filename: str, content_type:
             ]
             
             response = await client.chat.completions.create(
-                model="llama-3.2-90b-vision-preview",
+                model=GROQ_VISION_MODEL,
                 messages=messages,
                 temperature=0.1,
                 max_tokens=2048

@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Praman AI — AI-Powered Fact Checking Engine",
+  title: "Praman — Fact-checking workspace",
   description:
-    "Praman AI is an advanced AI fact-checking engine that combats misinformation by verifying digital content with evidence-backed accuracy reports.",
+    "An AI-assisted workspace to check claims, explore source evidence, and create clear verification reports.",
 };
 
 export default function RootLayout({
@@ -22,7 +22,7 @@ export default function RootLayout({
           crossOrigin="anonymous"
         />
         <link
-          href="https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;1,9..40,300&display=swap"
+          href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&display=swap"
           rel="stylesheet"
         />
       </head>

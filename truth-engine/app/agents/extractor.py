@@ -6,21 +6,34 @@ Uses Gemini with CoT prompting to extract 5–10 verifiable claims from input te
 import json
 import asyncio
 import logging
-from openai import AsyncOpenAI
-from app.config import OPENAI_API_KEY_EXTRACTOR, OPENAI_MODEL
+import groq
+from app.config import GROQ_MODEL, async_groq_client, GROQ_REASONING_OPTIONS
 from app.utils.prompts import EXTRACTOR_SYSTEM_PROMPT, EXTRACTOR_USER_PROMPT
 
-MAX_RETRIES = 5
-RETRY_DELAY = 15  # seconds (free tier needs longer cooldowns)
+MAX_RETRIES = 3
+RETRY_DELAY = 2  # seconds (used to be 15, lowered to improve frontend latency)
 
 
-async def extract_claims(input_text: str) -> dict:
+async def extract_claims(input_text: str, structured_content: dict | None = None) -> dict:
     """
     Extract verifiable factual claims from input text using Gemini.
     Includes retry logic for rate-limited (429) API responses.
     """
     last_error = None
     
+    # Format content for prompt
+    if structured_content:
+        # If we have structured content, format it explicitly
+        text_lines = []
+        if structured_content.get("text_content"):
+            text_lines.append(f"NATIVE TEXT CONTENT:\n{structured_content['text_content']}")
+        if structured_content.get("ocr_content"):
+            text_lines.append(f"OCR/VISION CONTENT:\n{structured_content['ocr_content']}")
+        
+        display_content = "\n\n".join(text_lines) if text_lines else input_text
+    else:
+        display_content = input_text
+
     for attempt in range(MAX_RETRIES):
         try:
             if attempt > 0:
@@ -28,42 +41,23 @@ async def extract_claims(input_text: str) -> dict:
                 logging.info(f"Extractor retry {attempt}/{MAX_RETRIES} after {delay}s delay...")
                 await asyncio.sleep(delay)
             
-            client = AsyncOpenAI(api_key=OPENAI_API_KEY_EXTRACTOR, base_url="https://api.groq.com/openai/v1")
+            prompt = EXTRACTOR_USER_PROMPT.format(input_text=display_content)
             
-            # Truncate input_text to avoid exceeding Groq TPM limits (12,000 TPM)
-            # 20,000 chars is approx 5,000 tokens, leaving enough for output
-            max_chars = 20000
-            truncated_text = input_text[:max_chars] if len(input_text) > max_chars else input_text
-            
-            prompt = EXTRACTOR_USER_PROMPT.format(input_text=truncated_text)
-            
-            response = await client.chat.completions.create(
-                model=OPENAI_MODEL,
+            completion = await async_groq_client.chat.completions.create(
+                model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": EXTRACTOR_SYSTEM_PROMPT},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.2,
-                top_p=0.8,
-                max_tokens=4096,
-                response_format={"type": "json_object"}
+                max_completion_tokens=8192,
+                response_format={"type": "json_object"},
+                **GROQ_REASONING_OPTIONS,
             )
             
             # Parse JSON from response
-            response_text = response.choices[0].message.content.strip()
+            response_text = completion.choices[0].message.content.strip()
             logging.info(f"Extractor raw response ({len(response_text)} chars): {response_text[:200]}...")
-            
-            # Handle potential CoT text before the JSON block
-            import re
-            json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', response_text, re.DOTALL)
-            if json_match:
-                response_text = json_match.group(1).strip()
-            else:
-                # Fallback to finding the curly braces if no code block was used
-                start = response_text.find('{')
-                end = response_text.rfind('}')
-                if start != -1 and end != -1:
-                    response_text = response_text[start:end+1]
             
             result = json.loads(response_text)
             
@@ -81,6 +75,9 @@ async def extract_claims(input_text: str) -> dict:
                     claim["reasoning"] = "No reasoning provided."
                 if "original_text" not in claim:
                     claim["original_text"] = claim.get("claim_text", "")
+                if "source" not in claim:
+                    # Default: if OCR was present, it might be OCR, otherwise native_text
+                    claim["source"] = "ocr_vision" if structured_content and structured_content.get("ocr_content") else "native_text"
             
             logging.info(f"Extractor found {len(result['claims'])} claims")
             return result
@@ -92,10 +89,14 @@ async def extract_claims(input_text: str) -> dict:
         except Exception as e:
             last_error = str(e)
             error_str = str(e).lower()
+            if "json_validate_failed" in error_str or "json generation" in error_str:
+                logging.warning("Extractor JSON validation failed; retrying (attempt %s/%s)", attempt + 1, MAX_RETRIES)
+                continue
             
             # Retry on rate limit errors
-            if "429" in error_str or "quota" in error_str or "resource" in error_str:
-                logging.warning(f"Extractor rate limited (attempt {attempt + 1}/{MAX_RETRIES}): {e}")
+            if "429" in error_str or "quota" in error_str or "resource" in error_str or "rate_limit_exceeded" in error_str or "413" in error_str:
+                logging.warning(f"Extractor rate limited, waiting 20s (attempt {attempt + 1}/{MAX_RETRIES}): {e}")
+                await asyncio.sleep(20)
                 continue
             else:
                 logging.error(f"Extractor error (non-retryable): {e}")
@@ -110,8 +111,8 @@ async def extract_claims(input_text: str) -> dict:
     logging.error(f"Extractor failed after {MAX_RETRIES} retries: {last_error}")
     return {
         "claims": [],
-        "summary": "Failed after multiple retries (API rate limit).",
+        "summary": "Claim extraction failed after multiple attempts.",
         "total_claims_found": 0,
-        "error": f"Rate limited after {MAX_RETRIES} retries: {last_error}"
+        "error": f"Claim extraction failed after {MAX_RETRIES} attempts: {last_error}"
     }
 

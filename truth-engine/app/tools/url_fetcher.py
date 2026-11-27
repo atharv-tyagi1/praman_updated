@@ -80,15 +80,23 @@ async def fetch_url_content(url: str, timeout: float = 15.0) -> dict:
             "text": "",
             "url": url,
             "metadata": metadata if has_useful_metadata else {},
-            "error": f"HTTP {status_code}" if not has_useful_metadata else None
+            "error": f"HTTP {status_code}"
         }
     
     # --- Success path: extract article text ---
     # Remove non-content elements
-    for tag in soup(["script", "style", "nav", "footer", "header", "aside", "iframe"]):
+    # Some publishers place the article body inside a header wrapper.
+    # Removing every header can delete the entire article (for example LiveLaw).
+    for tag in soup(["script", "style", "nav", "footer", "aside", "iframe"]):
         tag.decompose()
     
-    main_content = soup.find("article") or soup.find("main") or soup.find("body")
+    main_content = (
+        soup.find(attrs={"itemprop": "articleBody"})
+        or soup.select_one(".article-body-content")
+        or soup.find("article")
+        or soup.find("main")
+        or soup.find("body")
+    )
     
     if main_content:
         paragraphs = main_content.find_all(["p", "h1", "h2", "h3", "h4", "li", "blockquote"])
